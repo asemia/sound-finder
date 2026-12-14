@@ -23,17 +23,25 @@ namespace SoundFinder
         [STAThread]
         static int Main(string[] args)
         {
+            MainWindow.StartForeground = Win.GetForegroundWindow(); // 啟動前使用者正在用的視窗（之後要能跳回去）
             bool noJump = false;
             string dump = null;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--nojump") noJump = true;
                 else if (args[i] == "--dump" && i + 1 < args.Length) dump = args[++i];
+                else if (args[i] == "--capture") MainWindow.TestCapture = true;
+                else if (args[i] == "--back" && i + 1 < args.Length) MainWindow.TestBack = double.Parse(args[++i]);
+                else if (args[i] == "--sethotkey" && i + 1 < args.Length) MainWindow.TestHotkey = args[++i];
+                else if ((args[i] == "--close" || args[i] == "--forceclose") && i + 1 < args.Length) { MainWindow.TestForce = args[i] == "--forceclose"; MainWindow.TestClose = args[++i]; }
             }
 
+            // 測試時加 --testinstance，才不會跟使用者正在用的那一個互相干擾
+            string suffix = Array.IndexOf(args, "--testinstance") >= 0 ? "_Test" : "";
             bool first;
-            var mutex = new Mutex(true, "SoundFinder_SingleInstance", out first);
-            var signal = new EventWaitHandle(false, EventResetMode.AutoReset, "SoundFinder_Jump");
+            MainWindow.TestMode = suffix.Length > 0;
+            var mutex = new Mutex(true, "SoundFinder_SingleInstance" + suffix, out first);
+            var signal = new EventWaitHandle(false, EventResetMode.AutoReset, "SoundFinder_Jump" + suffix);
             if (!first)
             {
                 signal.Set(); // 已經在執行：請它再找一次並跳過去
@@ -68,8 +76,10 @@ namespace SoundFinder
         public ImageSource Icon { get { return icon; } set { icon = value; Changed("Icon"); } }
         public bool Jumped { get { return jumped; } set { if (jumped != value) { jumped = value; Changed("Edge"); } } }
         public Brush Edge { get { return jumped ? MainWindow.Accent : MainWindow.Line; } }
+        public DateTime CloseAsked;
+        public Visibility CloseVis { get { return Src != null && Src.CanClose ? Visibility.Visible : Visibility.Hidden; } }
         public Visibility JumpVis { get { return Src != null && Src.Hwnd != IntPtr.Zero ? Visibility.Visible : Visibility.Hidden; } }
-        public void Refresh() { Changed("JumpVis"); }
+        public void Refresh() { Changed("JumpVis"); Changed("CloseVis"); }
         public event PropertyChangedEventHandler PropertyChanged;
         void Changed(string n) { var h = PropertyChanged; if (h != null) h(this, new PropertyChangedEventArgs(n)); }
     }
@@ -101,6 +111,23 @@ namespace SoundFinder
         </Setter.Value>
       </Setter>
     </Style>
+    <Style x:Key='CloseBtn' TargetType='Button'>
+      <Setter Property='Foreground' Value='#FF9A9A'/>
+      <Setter Property='Cursor' Value='Hand'/>
+      <Setter Property='Template'>
+        <Setter.Value>
+          <ControlTemplate TargetType='Button'>
+            <Border x:Name='b' Background='#2A2233' BorderBrush='#6B3A48' BorderThickness='1' CornerRadius='6' Padding='10,5'>
+              <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='b' Property='Background' Value='#5A2632'/></Trigger>
+              <Trigger Property='IsPressed' Value='True'><Setter TargetName='b' Property='Background' Value='#7A2E3E'/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
     <Style TargetType='CheckBox'>
       <Setter Property='Foreground' Value='#C9C5DD'/>
       <Setter Property='Margin' Value='0,4,0,0'/>
@@ -121,7 +148,7 @@ namespace SoundFinder
           <Border Background='#211E30' CornerRadius='8' Padding='10,8' Margin='0,0,0,6' BorderThickness='1.5' BorderBrush='{Binding Edge}'>
             <Grid>
               <Grid.ColumnDefinitions>
-                <ColumnDefinition Width='30'/><ColumnDefinition Width='*'/><ColumnDefinition Width='54'/><ColumnDefinition Width='Auto'/>
+                <ColumnDefinition Width='30'/><ColumnDefinition Width='*'/><ColumnDefinition Width='44'/><ColumnDefinition Width='Auto'/><ColumnDefinition Width='Auto'/>
               </Grid.ColumnDefinitions>
               <Image Source='{Binding Icon}' Width='24' Height='24' VerticalAlignment='Center' HorizontalAlignment='Left'/>
               <StackPanel Grid.Column='1' Margin='6,0,8,0' VerticalAlignment='Center'>
@@ -132,6 +159,7 @@ namespace SoundFinder
                 <ProgressBar Value='{Binding Level, Mode=OneWay}' Maximum='1' Background='Transparent' Foreground='#5EE0A0' BorderThickness='0'/>
               </Border>
               <Button Grid.Column='3' Content='跳過去' Margin='10,0,0,0' Visibility='{Binding JumpVis}'/>
+              <Button Grid.Column='4' Content='關閉' Tag='close' Style='{StaticResource CloseBtn}' Margin='6,0,0,0' Visibility='{Binding CloseVis}' ToolTip='關掉這個分頁或程式'/>
             </Grid>
           </Border>
         </DataTemplate>
@@ -139,15 +167,26 @@ namespace SoundFinder
     </ItemsControl>
   </ScrollViewer>
   <TextBlock x:Name='Empty' Grid.Row='2' Text='目前沒有分頁或程式在發出聲音。' Foreground='#9B97B5' Margin='2,6,0,10' Visibility='Collapsed' TextWrapping='Wrap'/>
-  <TextBlock x:Name='Status' Grid.Row='3' Foreground='#5EE0A0' Margin='2,4,0,6' TextWrapping='Wrap'/>
+  <DockPanel Grid.Row='3' Margin='2,4,0,6'>
+    <Button x:Name='BackBtn' DockPanel.Dock='Right' Content='↩ 跳回原來的畫面' Tag='back' Style='{StaticResource CloseBtn}' Foreground='#9BD8FF' Margin='10,0,0,0' VerticalAlignment='Center' Visibility='Collapsed' ToolTip='切回原本的分頁和原本在用的視窗'/>
+    <TextBlock x:Name='Status' Foreground='#5EE0A0' TextWrapping='Wrap' VerticalAlignment='Center'/>
+  </DockPanel>
   <StackPanel Grid.Row='4'>
     <Border Height='1' Background='#2E2A44' Margin='0,2,0,6'/>
     <CheckBox x:Name='Follow' Content='有新的聲音出現時，自動跳過去'/>
     <CheckBox x:Name='Top' Content='這個視窗保持在最上層'/>
-    <TextBlock x:Name='Hint' Foreground='#7F7B99' FontSize='11.5' Margin='0,8,0,0' TextWrapping='Wrap'/>
+    <DockPanel Margin='0,10,0,0'>
+      <Button x:Name='HotBtn' DockPanel.Dock='Right' Content='更改快速鍵' Tag='hotkey' Style='{StaticResource CloseBtn}' Foreground='#C9C5DD' Margin='10,0,0,0' VerticalAlignment='Top'/>
+      <TextBlock x:Name='Hint' Foreground='#7F7B99' FontSize='11.5' TextWrapping='Wrap' VerticalAlignment='Center'/>
+    </DockPanel>
   </StackPanel>
 </Grid>";
 
+        public static string TestClose, TestHotkey;
+        public static bool TestMode, TestCapture;
+        public static double TestBack;
+        public static IntPtr StartForeground;
+        public static bool TestForce;
         readonly Finder finder = new Finder();
         readonly ObservableCollection<Row> rows = new ObservableCollection<Row>();
         readonly Dictionary<string, ImageSource> icons = new Dictionary<string, ImageSource>(StringComparer.OrdinalIgnoreCase);
@@ -160,15 +199,24 @@ namespace SoundFinder
         int pendingScans;            // 等了幾次掃描還沒聲音
         int cycle;                   // 連按快速鍵時輪流跳
         bool scannedOnce, exiting, balloonShown, hotkeyOk;
+        uint hkMods = 0x0003;        // Alt=1、Ctrl=2、Shift=4、Win=8
+        uint hkVk = 0x53;            // S
+        bool capturing;              // 正在等使用者按新的快速鍵
+        IntPtr hwndSelf;
+        Button hotBtn, backBtn;
+        IntPtr lastOtherFg;                                   // 最近一次在最前面、而且不是本程式的視窗
+        readonly List<Back> backs = new List<Back>();         // 跳之前的樣子（連續跳了幾次就有幾筆）
+        DateTime lastJumpAt;
         string lastAction = "";
         volatile bool stop;
 
         public MainWindow(bool jumpOnStart, string dump, EventWaitHandle signal)
         {
             dumpPath = dump;
+            lastOtherFg = StartForeground;
             pendingJump = jumpOnStart;
             Title = "Sound Finder 聲音在哪裡";
-            Width = 480;
+            Width = 540;
             SizeToContent = SizeToContent.Height;
             ResizeMode = ResizeMode.CanMinimize;
             Background = Frozen("#15131F");
@@ -185,11 +233,16 @@ namespace SoundFinder
             status = (TextBlock)root.FindName("Status");
             hint = (TextBlock)root.FindName("Hint");
             follow = (CheckBox)root.FindName("Follow");
+            hotBtn = (Button)root.FindName("HotBtn");
+            backBtn = (Button)root.FindName("BackBtn");
+            PreviewKeyDown += OnPreviewKeyDown;
+            Deactivated += delegate { if (capturing) EndCapture("已取消更改快速鍵。", false); };
             top = (CheckBox)root.FindName("Top");
             ((ItemsControl)root.FindName("List")).ItemsSource = rows;
             root.AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(OnClick));
 
             settingsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SoundFinder", "settings.txt");
+            if (TestMode) settingsPath = Path.Combine(Path.GetTempPath(), "SoundFinder_test_settings.txt"); // 測試不動到真正的設定
             LoadSettings();
             Topmost = top.IsChecked == true;
             top.Click += delegate { Topmost = top.IsChecked == true; SaveSettings(); };
@@ -222,6 +275,45 @@ namespace SoundFinder
             st.IsBackground = true;
             st.Start();
 
+            if (TestBack > 0)
+            {
+                var bt = new System.Windows.Threading.DispatcherTimer();
+                bt.Interval = TimeSpan.FromSeconds(TestBack);
+                bt.Tick += delegate { bt.Stop(); GoBack(); };
+                bt.Start();
+            }
+            if (TestCapture)
+            {
+                var pt = new System.Windows.Threading.DispatcherTimer();
+                pt.Interval = TimeSpan.FromSeconds(1);
+                pt.Tick += delegate { pt.Stop(); BeginCapture(); };
+                pt.Start();
+            }
+            if (TestHotkey != null)
+            {
+                var ht = new System.Windows.Threading.DispatcherTimer();
+                ht.Interval = TimeSpan.FromSeconds(1);
+                ht.Tick += delegate
+                {
+                    ht.Stop();
+                    string[] hp = TestHotkey.Split(',');
+                    TrySetHotkey(uint.Parse(hp[0]), uint.Parse(hp[1]));
+                };
+                ht.Start();
+            }
+            if (TestClose != null)
+            {
+                var ct = new System.Windows.Threading.DispatcherTimer();
+                ct.Interval = TimeSpan.FromSeconds(2);
+                ct.Tick += delegate
+                {
+                    ct.Stop();
+                    foreach (Row r in rows)
+                        if ((r.Title + " " + r.Sub).IndexOf(TestClose, StringComparison.OrdinalIgnoreCase) >= 0 && r.Src.CanClose) { DoClose(r.Src, TestForce); return; }
+                    SetStatus("測試：找不到含「" + TestClose + "」的項目", false);
+                };
+                ct.Start();
+            }
             if (dumpPath != null)
             {
                 var dt = new System.Windows.Threading.DispatcherTimer();
@@ -248,11 +340,105 @@ namespace SoundFinder
             int on = 1;
             try { DwmSetWindowAttribute(h, 20, ref on, 4); } catch { }
             HwndSource.FromHwnd(h).AddHook(WndProc);
-            // Ctrl + Alt + S
-            hotkeyOk = Win.RegisterHotKey(h, 1, 0x0002 | 0x0001 | 0x4000, 0x53);
-            hint.Text = (hotkeyOk ? "隨時按 Ctrl + Alt + S：跳到正在出聲的地方（有好幾個就輪流跳）。" : "快速鍵 Ctrl + Alt + S 被別的程式占用了，這次不能用。")
-                + "關掉這個視窗後會留在右下角系統匣待命。";
+            hwndSelf = h;
+            RegisterHotkey();
             Anchor();
+        }
+
+        // ---------- 快速鍵（可自訂） ----------
+
+        void RegisterHotkey()
+        {
+            Win.UnregisterHotKey(hwndSelf, 1);
+            hotkeyOk = Win.RegisterHotKey(hwndSelf, 1, hkMods | 0x4000, hkVk);
+            UpdateHint();
+        }
+
+        string HotkeyText()
+        {
+            string t = "";
+            if ((hkMods & 2) != 0) t += "Ctrl + ";
+            if ((hkMods & 1) != 0) t += "Alt + ";
+            if ((hkMods & 4) != 0) t += "Shift + ";
+            if ((hkMods & 8) != 0) t += "Win + ";
+            string k = System.Windows.Input.KeyInterop.KeyFromVirtualKey((int)hkVk).ToString();
+            if (k.Length == 2 && k[0] == 'D' && char.IsDigit(k[1])) k = k.Substring(1);
+            return t + k;
+        }
+
+        void UpdateHint()
+        {
+            hint.Text = (hotkeyOk ? "隨時按 " + HotkeyText() + "：跳到正在出聲的地方（有好幾個就輪流跳）。"
+                                  : "快速鍵 " + HotkeyText() + " 被別的程式占用了，請按右邊換一組。")
+                + "關掉這個視窗後會留在右下角系統匣待命。";
+            if (hotBtn != null) hotBtn.Content = "更改快速鍵";
+        }
+
+        void BeginCapture()
+        {
+            capturing = true;
+            Win.UnregisterHotKey(hwndSelf, 1); // 先放掉舊的，才能重新按同一組
+            hotBtn.Content = "取消";
+            hint.Text = "請直接按下新的快速鍵組合，例如 Ctrl + Shift + M。按 Esc 取消。";
+            Activate();
+            Focus();
+        }
+
+        void EndCapture(string message, bool ok)
+        {
+            capturing = false;
+            RegisterHotkey();
+            if (message != null) SetStatus(message, ok);
+        }
+
+        void OnPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+        {
+            if (!capturing) return;
+            e.Handled = true;
+            System.Windows.Input.Key k = e.Key == System.Windows.Input.Key.System ? e.SystemKey : e.Key;
+            if (k == System.Windows.Input.Key.ImeProcessed) k = e.ImeProcessedKey;
+            switch (k)
+            {
+                case System.Windows.Input.Key.LeftCtrl: case System.Windows.Input.Key.RightCtrl:
+                case System.Windows.Input.Key.LeftAlt: case System.Windows.Input.Key.RightAlt:
+                case System.Windows.Input.Key.LeftShift: case System.Windows.Input.Key.RightShift:
+                case System.Windows.Input.Key.LWin: case System.Windows.Input.Key.RWin:
+                    return; // 只按了輔助鍵，繼續等
+            }
+            if (k == System.Windows.Input.Key.Escape) { EndCapture("已取消更改快速鍵。", false); return; }
+            uint mods = 0;
+            System.Windows.Input.ModifierKeys mk = System.Windows.Input.Keyboard.Modifiers;
+            if ((mk & System.Windows.Input.ModifierKeys.Alt) != 0) mods |= 1;
+            if ((mk & System.Windows.Input.ModifierKeys.Control) != 0) mods |= 2;
+            if ((mk & System.Windows.Input.ModifierKeys.Shift) != 0) mods |= 4;
+            if (System.Windows.Input.Keyboard.IsKeyDown(System.Windows.Input.Key.LWin) || System.Windows.Input.Keyboard.IsKeyDown(System.Windows.Input.Key.RWin)) mods |= 8;
+            bool fkey = k >= System.Windows.Input.Key.F1 && k <= System.Windows.Input.Key.F24;
+            if ((mods & ~4u) == 0 && !fkey)
+            {
+                SetStatus("快速鍵要搭配 Ctrl、Alt 或 Win（或單獨用 F1～F12），請再按一次。", false);
+                return;
+            }
+            TrySetHotkey(mods, (uint)System.Windows.Input.KeyInterop.VirtualKeyFromKey(k));
+        }
+
+        /// <summary>換成新的快速鍵；被占用就換回原本的。</summary>
+        bool TrySetHotkey(uint mods, uint vk)
+        {
+            uint oldMods = hkMods, oldVk = hkVk;
+            hkMods = mods; hkVk = vk;
+            capturing = false;
+            RegisterHotkey();
+            if (hotkeyOk)
+            {
+                SaveSettings();
+                SetStatus("快速鍵已改成 " + HotkeyText() + "。", true);
+                return true;
+            }
+            string tried = HotkeyText();
+            hkMods = oldMods; hkVk = oldVk;
+            RegisterHotkey();
+            SetStatus(tried + " 已經被別的程式占用，維持原本的 " + HotkeyText() + "。", false);
+            return false;
         }
 
         IntPtr WndProc(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
@@ -273,6 +459,7 @@ namespace SoundFinder
             tray.Text = "Sound Finder 聲音在哪裡";
             var menu = new WF.ContextMenuStrip();
             menu.Items.Add("跳到正在出聲的地方", null, delegate { RequestJump(); });
+            menu.Items.Add("跳回原來的畫面", null, delegate { GoBack(); });
             menu.Items.Add("顯示視窗", null, delegate { ShowWindow(); });
             menu.Items.Add(new WF.ToolStripSeparator());
             menu.Items.Add("結束", null, delegate { Exit(); });
@@ -296,7 +483,7 @@ namespace SoundFinder
             if (!balloonShown)
             {
                 balloonShown = true;
-                try { tray.ShowBalloonTip(4000, "Sound Finder 還在待命", hotkeyOk ? "按 Ctrl + Alt + S 跳到正在出聲的地方。要完全關掉：在這個圖示上按右鍵 → 結束。" : "要完全關掉：在這個圖示上按右鍵 → 結束。", WF.ToolTipIcon.Info); } catch { }
+                try { tray.ShowBalloonTip(4000, "Sound Finder 還在待命", hotkeyOk ? "按 " + HotkeyText() + " 跳到正在出聲的地方。要完全關掉：在這個圖示上按右鍵 → 結束。" : "要完全關掉：在這個圖示上按右鍵 → 結束。", WF.ToolTipIcon.Info); } catch { }
             }
         }
 
@@ -319,6 +506,12 @@ namespace SoundFinder
                 {
                     if (line == "top=0") top.IsChecked = false;
                     if (line == "follow=1") follow.IsChecked = true;
+                    if (line.StartsWith("hotkey="))
+                    {
+                        string[] hp = line.Substring(7).Split(',');
+                        uint m, v;
+                        if (hp.Length == 2 && uint.TryParse(hp[0], out m) && uint.TryParse(hp[1], out v) && v > 0 && m < 16) { hkMods = m; hkVk = v; }
+                    }
                 }
             }
             catch { }
@@ -329,7 +522,7 @@ namespace SoundFinder
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(settingsPath));
-                File.WriteAllLines(settingsPath, new string[] { "top=" + (top.IsChecked == true ? 1 : 0), "follow=" + (follow.IsChecked == true ? 1 : 0) });
+                File.WriteAllLines(settingsPath, new string[] { "top=" + (top.IsChecked == true ? 1 : 0), "follow=" + (follow.IsChecked == true ? 1 : 0), "hotkey=" + hkMods + "," + hkVk });
             }
             catch { }
         }
@@ -359,6 +552,7 @@ namespace SoundFinder
         void Render(List<Source> list)
         {
             scannedOnce = true;
+            TrackForeground();
             var seen = new HashSet<string>();
             Row fresh = null;
             foreach (Source s in list)
@@ -428,17 +622,100 @@ namespace SoundFinder
             JumpTo(target);
         }
 
+        void TrackForeground()
+        {
+            IntPtr fg = Win.GetForegroundWindow();
+            if (fg != IntPtr.Zero && fg != hwndSelf && Win.TitleOf(fg).Length > 0) lastOtherFg = fg;
+        }
+
+        /// <summary>使用者原本在用的視窗（按本程式的按鈕時，最前面的是本程式，所以要用記下來的）。</summary>
+        IntPtr PrevForeground()
+        {
+            TrackForeground();
+            return lastOtherFg;
+        }
+
         void JumpTo(Row row)
         {
             foreach (Row r in rows) r.Jumped = r == row;
             Source s = row.Src;
+            IntPtr prev = PrevForeground();
             SetStatus("正在跳到：" + s.Title, true);
             ThreadPool.QueueUserWorkItem(delegate
             {
                 string msg;
-                try { msg = Finder.Jump(s); }
+                Back back = null;
+                try { msg = Finder.Jump(s, prev, out back); }
                 catch (Exception ex) { msg = "跳過去失敗：" + ex.Message; }
-                Dispatcher.BeginInvoke(new Action(delegate { SetStatus(msg, msg.StartsWith("已跳到")); }));
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    SetStatus(msg, msg.StartsWith("已跳到"));
+                    if (back == null) return;
+                    // 連續跳（一分鐘內）算同一趟，回去時回到第一次跳之前的畫面
+                    if ((DateTime.UtcNow - lastJumpAt).TotalSeconds > 60) backs.Clear();
+                    lastJumpAt = DateTime.UtcNow;
+                    backs.Add(back);
+                    backBtn.Visibility = Visibility.Visible;
+                    lastOtherFg = s.Hwnd;
+                }));
+            });
+        }
+
+        void GoBack()
+        {
+            if (backs.Count == 0) { backBtn.Visibility = Visibility.Collapsed; return; }
+            var list = new List<Back>(backs);
+            backs.Clear();
+            backBtn.Visibility = Visibility.Collapsed;
+            foreach (Row r in rows) r.Jumped = false;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                // 倒著還原每一次跳動過的分頁和視窗，最後回到第一次跳之前在用的視窗
+                for (int i = list.Count - 1; i >= 0; i--)
+                {
+                    Back b = list[i];
+                    if (i > 0) b.Foreground = IntPtr.Zero;
+                    try { Finder.Return(b); } catch { }
+                }
+                IntPtr first = list[0].Foreground;
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    if (first != IntPtr.Zero) lastOtherFg = first;
+                    SetStatus("已跳回原來的畫面。", true);
+                }));
+            });
+        }
+
+        void CloseRow(Row row)
+        {
+            Source s = row.Src;
+            bool force = false;
+            if (!s.IsTab)
+            {
+                bool again = (DateTime.UtcNow - row.CloseAsked).TotalSeconds < 30;
+                bool noWindow = s.Hwnd == IntPtr.Zero;
+                if (again || noWindow)
+                {
+                    string why = noWindow ? "這個程式沒有視窗，只能直接結束它。" : "剛才已經請它關閉，但它還在出聲。";
+                    if (MessageBox.Show(this, why + "\n\n要強制結束「" + s.Title + "」嗎？還沒存檔的內容會不見。", "Sound Finder",
+                            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                    force = true;
+                }
+                row.CloseAsked = DateTime.UtcNow;
+            }
+            DoClose(s, force);
+        }
+
+        void DoClose(Source s, bool force)
+        {
+            IntPtr prev = PrevForeground();
+            SetStatus("正在關閉：" + s.Title, true);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string msg;
+                try { msg = Finder.Close(s, force, prev); }
+                catch (Exception ex) { msg = "關閉失敗：" + ex.Message; }
+                Dispatcher.BeginInvoke(new Action(delegate { SetStatus(msg, msg.StartsWith("已")); }));
             });
         }
 
@@ -453,6 +730,12 @@ namespace SoundFinder
         {
             var b = e.OriginalSource as Button;
             if (b == null) return;
+            if ((b.Tag as string) == "back") { GoBack(); return; }
+            if ((b.Tag as string) == "hotkey")
+            {
+                if (capturing) EndCapture("已取消更改快速鍵。", false); else BeginCapture();
+                return;
+            }
             if ((b.Tag as string) == "jump")
             {
                 foreach (Row r in rows) r.Jumped = false;
@@ -460,7 +743,9 @@ namespace SoundFinder
                 return;
             }
             var row = b.DataContext as Row;
-            if (row != null) JumpTo(row);
+            if (row == null) return;
+            if ((b.Tag as string) == "close") CloseRow(row);
+            else JumpTo(row);
         }
 
         ImageSource IconFor(string exe)
@@ -489,7 +774,8 @@ namespace SoundFinder
             {
                 var sb = new StringBuilder();
                 sb.AppendLine("HEAD " + head.Text);
-                sb.AppendLine("SCAN_MS " + finder.LastScanMs + " scanned=" + scannedOnce + " hotkey=" + hotkeyOk);
+                sb.AppendLine("SCAN_MS " + finder.LastScanMs + " scanned=" + scannedOnce + " hotkey=" + hotkeyOk + " (" + HotkeyText() + ")");
+                sb.AppendLine("HINT " + hint.Text);
                 foreach (Row r in rows)
                     sb.AppendLine("ROW tab=" + r.Src.IsTab + " jumped=" + r.Jumped + " peak=" + r.Src.Peak.ToString("0.0000") + " hwnd=" + r.Src.Hwnd.ToInt64() + " | " + r.Title + " | " + r.Sub);
                 sb.AppendLine("ACTION " + lastAction);

@@ -114,6 +114,19 @@ namespace SoundFinder
             return GetForegroundWindow() == hwnd;
         }
 
+        public static void RequestClose(IntPtr hwnd) { PostMessage(hwnd, 0x0010 /*WM_CLOSE*/, IntPtr.Zero, IntPtr.Zero); }
+
+        /// <summary>對最前面的視窗送 Ctrl+W（瀏覽器：關閉目前分頁）。</summary>
+        public static void SendCtrlW()
+        {
+            keybd_event(0x11, 0, 0, UIntPtr.Zero);
+            keybd_event(0x57, 0, 0, UIntPtr.Zero);
+            keybd_event(0x57, 0, 2, UIntPtr.Zero);
+            keybd_event(0x11, 0, 2, UIntPtr.Zero);
+        }
+
+        public static void Minimize(IntPtr hwnd) { ShowWindow(hwnd, 6 /*SW_MINIMIZE*/); }
+
         public static string TitleOf(IntPtr h)
         {
             int len = GetWindowTextLength(h);
@@ -126,6 +139,7 @@ namespace SoundFinder
         [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder sb, int max);

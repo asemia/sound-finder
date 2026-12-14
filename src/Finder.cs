@@ -18,6 +18,17 @@ namespace SoundFinder
         public bool Selected;      // 這個分頁目前就是顯示中的分頁
         public IntPtr Hwnd;        // 要叫到前面的視窗
         public AutomationElement Tab;
+        public List<int> Pids;     // 一般程式：正在出聲的程序
+        public bool CanClose;      // 可以用「關閉」按鈕關掉
+    }
+
+    /// <summary>跳之前的樣子，用來「跳回原來的畫面」。</summary>
+    class Back
+    {
+        public IntPtr Foreground;         // 原本在最前面的視窗
+        public IntPtr Target;             // 跳過去的視窗
+        public bool WasMinimized;         // 跳過去的視窗原本是最小化
+        public AutomationElement PrevTab; // 那個瀏覽器原本顯示的分頁
     }
 
     class Finder
@@ -141,6 +152,7 @@ namespace SoundFinder
                 }
                 var src = new Source();
                 src.Key = a.Key; src.Title = name; src.ExePath = a.Exe; src.Peak = a.Peak;
+                src.Pids = a.Pids; src.CanClose = true;
                 if (win != null) { src.Hwnd = win.Hwnd; src.Sub = "程式 · " + win.Title; }
                 else src.Sub = "程式 · 在背景執行，沒有視窗";
                 result.Add(src);
@@ -167,14 +179,19 @@ namespace SoundFinder
             return n;
         }
 
-        /// <summary>跳到這個來源：切到那個分頁，再把視窗叫到最前面。回傳給使用者看的結果。</summary>
-        public static string Jump(Source s)
+        /// <summary>跳到這個來源：切到那個分頁，再把視窗叫到最前面。back 記下跳之前的樣子，之後可以用 Return 回去。</summary>
+        public static string Jump(Source s, IntPtr prevForeground, out Back back)
         {
+            back = new Back();
+            back.Foreground = prevForeground;
+            back.Target = s.Hwnd;
+            back.WasMinimized = s.Hwnd != IntPtr.Zero && Win.IsIconic(s.Hwnd);
             string tabNote = "";
             if (s.Tab != null)
             {
                 try
                 {
+                    back.PrevTab = SelectedSibling(s.Tab);
                     object p;
                     if (s.Tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out p)) ((SelectionItemPattern)p).Select();
                     else if (s.Tab.TryGetCurrentPattern(InvokePattern.Pattern, out p)) ((InvokePattern)p).Invoke();
@@ -185,9 +202,158 @@ namespace SoundFinder
                     tabNote = "（切換分頁失敗：" + ex.Message + "）";
                 }
             }
-            if (s.Hwnd == IntPtr.Zero) return "「" + s.Title + "」沒有視窗可以跳過去";
+            if (s.Hwnd == IntPtr.Zero) { back = null; return "「" + s.Title + "」沒有視窗可以跳過去"; }
             bool ok = Win.Activate(s.Hwnd);
             return (ok ? "已跳到：" : "已切換，但 Windows 沒讓視窗到最前面：") + s.Title + tabNote;
+        }
+
+        /// <summary>回到跳之前的樣子：瀏覽器切回原本的分頁，原本最小化的縮回去，再回到原本在用的視窗。</summary>
+        public static void Return(Back b)
+        {
+            if (b == null) return;
+            try { if (b.PrevTab != null && !Gone(b.PrevTab)) SelectTab(b.PrevTab); } catch { }
+            if (b.WasMinimized && b.Target != IntPtr.Zero && b.Target != b.Foreground && Win.IsWindow(b.Target)) Win.Minimize(b.Target);
+            if (b.Foreground != IntPtr.Zero && Win.IsWindow(b.Foreground)) Win.Activate(b.Foreground);
+        }
+
+        /// <summary>同一排分頁裡，目前顯示中的那一個（如果就是 tab 自己，回傳 null）。</summary>
+        static AutomationElement SelectedSibling(AutomationElement tab)
+        {
+            try
+            {
+                if (TabSelected(tab)) return null;
+                var cond = new AndCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem),
+                    new PropertyCondition(SelectionItemPattern.IsSelectedProperty, true));
+                AutomationElement parent = TreeWalker.RawViewWalker.GetParent(tab);
+                if (parent == null) return null;
+                AutomationElement sel = parent.FindFirst(TreeScope.Children, cond);
+                if (sel == null)
+                {
+                    AutomationElement gp = TreeWalker.RawViewWalker.GetParent(parent); // 分頁在群組裡時多一層
+                    if (gp != null) sel = gp.FindFirst(TreeScope.Descendants, cond);
+                }
+                return sel;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>關掉這個來源：分頁就按它的關閉鈕；程式就請它的視窗關閉（force 或沒有視窗時直接結束程序）。</summary>
+        public static string Close(Source s, bool force, IntPtr prevForeground)
+        {
+            if (s.IsTab && s.Tab != null)
+            {
+                try
+                {
+                    // 1. 分頁上有關閉鈕就直接按（不用把瀏覽器叫到前面）
+                    if (PressTabClose(s.Tab) && WaitGone(s.Tab)) return "已關閉分頁：" + s.Title;
+                    if (Gone(s.Tab)) return "已關閉分頁：" + s.Title;
+                    // 2. 分頁太窄時關閉鈕會藏起來：先切到那個分頁再按（先記住原本的分頁，關完切回去）
+                    AutomationElement prevTab = SelectedSibling(s.Tab);
+                    bool wasMin = Win.IsIconic(s.Hwnd);
+                    SelectTab(s.Tab);
+                    System.Threading.Thread.Sleep(250);
+                    if ((PressTabClose(s.Tab) && WaitGone(s.Tab)) || Gone(s.Tab))
+                    {
+                        RestoreTab(prevTab);
+                        return "已關閉分頁：" + s.Title;
+                    }
+                    // 3. 還是沒有關閉鈕（很窄的分頁只顯示喇叭）：確認它是目前分頁、視窗在最前面，再送 Ctrl+W
+                    if (!Win.Activate(s.Hwnd)) { RestoreTab(prevTab); return "關不掉這個分頁：瀏覽器視窗叫不到最前面。"; }
+                    System.Threading.Thread.Sleep(150);
+                    string fail = null;
+                    if (!TabSelected(s.Tab)) fail = "關不掉這個分頁：切不到那個分頁，為了不關錯就沒有動作。";
+                    else if (Win.GetForegroundWindow() != s.Hwnd) fail = "關不掉這個分頁：瀏覽器視窗不在最前面，為了不關錯就沒有動作。";
+                    bool closed = false;
+                    if (fail == null)
+                    {
+                        Win.SendCtrlW();
+                        closed = WaitGone(s.Tab);
+                    }
+                    // 回到原來的畫面：切回原本的分頁、原本最小化的縮回去、回到原本在用的視窗
+                    if (closed) RestoreTab(prevTab);
+                    if (wasMin && prevForeground != s.Hwnd && Win.IsWindow(s.Hwnd)) Win.Minimize(s.Hwnd);
+                    if (prevForeground != IntPtr.Zero && prevForeground != s.Hwnd && Win.IsWindow(prevForeground)) Win.Activate(prevForeground);
+                    if (fail != null) return fail;
+                    if (closed) return "已關閉分頁，並回到原來的畫面：" + s.Title;
+                    return "已送出關閉分頁，但分頁還在（網頁可能跳出了「確定要離開嗎」的視窗）：" + s.Title;
+                }
+                catch (ElementNotAvailableException) { return "已關閉分頁：" + s.Title; }
+                catch (Exception ex) { return "關閉分頁失敗：" + ex.Message; }
+            }
+            if (!force && s.Hwnd != IntPtr.Zero && Win.IsWindow(s.Hwnd))
+            {
+                Win.RequestClose(s.Hwnd);
+                return "已請「" + s.Title + "」關閉。還有聲音的話，再按一次「關閉」可以強制結束。";
+            }
+            int killed = 0;
+            string err = null;
+            if (s.Pids != null)
+            {
+                foreach (int pid in s.Pids)
+                {
+                    try { using (Process pr = Process.GetProcessById(pid)) { pr.Kill(); killed++; } }
+                    catch (ArgumentException) { }
+                    catch (Exception ex) { err = ex.Message; }
+                }
+            }
+            if (killed > 0) return "已強制結束：" + s.Title;
+            return "結束「" + s.Title + "」失敗" + (err != null ? "：" + err : "（程序已經不在了）");
+        }
+
+        static void RestoreTab(AutomationElement prevTab)
+        {
+            try { if (prevTab != null && !Gone(prevTab)) { System.Threading.Thread.Sleep(120); SelectTab(prevTab); } } catch { }
+        }
+
+        static void SelectTab(AutomationElement tab)
+        {
+            object p;
+            if (tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out p)) ((SelectionItemPattern)p).Select();
+        }
+
+        static bool TabSelected(AutomationElement tab)
+        {
+            object p;
+            return tab.TryGetCurrentPattern(SelectionItemPattern.Pattern, out p) && ((SelectionItemPattern)p).Current.IsSelected;
+        }
+
+        /// <summary>分頁是不是已經不見了。</summary>
+        static bool Gone(AutomationElement tab)
+        {
+            try
+            {
+                System.Windows.Rect r = tab.Current.BoundingRectangle;
+                string n = tab.Current.Name;
+                return r.IsEmpty && string.IsNullOrEmpty(n);
+            }
+            catch { return true; }
+        }
+
+        static bool WaitGone(AutomationElement tab)
+        {
+            for (int i = 0; i < 12; i++)
+            {
+                System.Threading.Thread.Sleep(120);
+                if (Gone(tab)) return true;
+            }
+            return false;
+        }
+
+        static readonly bool TestNoCloseButton = Environment.GetEnvironmentVariable("SOUNDFINDER_TEST_NOCLOSEBTN") == "1"; // 測試用：假裝分頁上沒有關閉鈕
+
+        static bool PressTabClose(AutomationElement tab)
+        {
+            if (TestNoCloseButton) return false;
+            foreach (AutomationElement k in tab.FindAll(TreeScope.Children, Condition.TrueCondition))
+            {
+                if (k.Current.ControlType != ControlType.Button) continue;
+                string cls = k.Current.ClassName ?? "";
+                if (cls.IndexOf("close", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                object p;
+                if (k.TryGetCurrentPattern(InvokePattern.Pattern, out p)) { ((InvokePattern)p).Invoke(); return true; }
+            }
+            return false;
         }
     }
 
@@ -202,7 +368,7 @@ namespace SoundFinder
         static readonly string[] OtherAlertWords = {
             "攝影機", "麥克風", "錄製", "錄影", "投放", "分享", "Camera", "Microphone", "Recording", "Casting", "Sharing",
             "摄像头", "麦克风", "录制", "共享" };
-        static readonly string[] TrailingWords = { "記憶體用量", "記憶體使用量", "Memory usage", "内存用量", "内存使用量", "メモリ使用量" };
+        static readonly string[] TrailingWords = { "屬於「", "屬於未命名", "記憶體用量", "記憶體使用量", "Memory usage", "内存用量", "内存使用量", "メモリ使用量" };
 
         static CacheRequest MakeCache()
         {
@@ -248,6 +414,7 @@ namespace SoundFinder
                     if (s != null)
                     {
                         s.IsTab = true;
+                        s.CanClose = true;
                         s.Tab = c;
                         s.Hwnd = w.Hwnd;
                         s.Key = "tab|" + w.Hwnd.ToInt64() + "|" + s.Title;
